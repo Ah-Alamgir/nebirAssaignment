@@ -310,7 +310,7 @@ Visualization Manager:
       Focal Shape Size: 0.05000000074505806
       Invert Z Axis: false
       Name: Current View
-      Near Clip Distance: 135
+      Near Clip Distance: 0.01
       Pitch: 1.55
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz)

@@ -28,23 +28,23 @@ class FollowTheGapController:
     Optimized Follow-the-Gap reactive controller tuned for Sepang.
     """
     def __init__(self):
-        self.bubble_radius = 0.46          # Safety bubble radius (m)
+        self.bubble_radius = 0.48          # Safety bubble radius (m)
         self.max_lidar_dist = 8.6          # Max forward perception horizon (m)
         self.fov_deg = 142.0               # Active field of view in degrees (+/- 71 deg)
         self.min_gap_dist = 1.10           # Free space threshold (m)
         self.disparity_threshold = 0.28    # Disparity jump threshold (m)
-        self.car_width_margin = 0.42       # Vehicle half-width expansion margin (m)
+        self.car_width_margin = 0.44       # Vehicle half-width expansion margin (m)
 
         self.current_speed = 0.0
         self.prev_steer = 0.0
-        self.max_speed = 8.3               # Top speed on straights (m/s)
-        self.sweeper_speed = 6.15          # Speed on sweeps (m/s)
-        self.medium_turn_speed = 4.48      # Medium curves (m/s)
-        self.tight_turn_speed = 3.10       # Chicanes / tight turns (m/s)
-        self.min_speed = 2.40              # Hairpin apex speed (m/s)
+        self.max_speed = 7.8               # Top speed on straights (m/s)
+        self.sweeper_speed = 5.8           # Speed on sweeps (m/s)
+        self.medium_turn_speed = 4.2       # Medium curves (m/s)
+        self.tight_turn_speed = 3.0        # Chicanes / tight turns (m/s)
+        self.min_speed = 2.30              # Hairpin apex speed (m/s)
 
-        self.max_accel = 7.8               # Acceleration limit (m/s^2)
-        self.max_decel = 9.0               # Braking limit (m/s^2)
+        self.max_accel = 7.2               # Acceleration limit (m/s^2)
+        self.max_decel = 8.5               # Braking limit (m/s^2)
         self.dt = 0.01
 
     def process_scan(self, raw_ranges, angle_min, angle_inc):

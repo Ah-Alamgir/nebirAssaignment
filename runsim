@@ -59,14 +59,14 @@ echo -e "\033[1;37m    Track: Sepang International Circuit\033[0m"
 echo -e "\033[1;37m    Challenges: 10 Laps No Collision & Fastest Lap Time\033[0m"
 echo -e "\033[1;36m==============================================================\033[0m"
 
-echo -e "\n\033[1;34m[*] Launching F1TENTH Simulator & RViz2...\033[0m"
-ros2 launch f1tenth_gym_ros gym_bridge_launch.py &
+echo -e "\n\033[1;34m[*] Launching F1TENTH Simulator & RViz2 (logs -> /tmp/f1tenth_sim.log)...\033[0m"
+ros2 launch f1tenth_gym_ros gym_bridge_launch.py > /tmp/f1tenth_sim.log 2>&1 &
 SIM_PID=$!
 
-# Allow simulator and RViz 3.5 seconds to load map and robot model
+# Allow simulator and RViz 3.5 seconds to initialize
 sleep 3.5
 
-echo -e "\n\033[1;32m[*] Starting Follow-the-Gap Controller with Lap Counter & Timer...\033[0m\n"
+echo -e "\n\033[1;32m[*] Starting Follow-the-Gap Controller with Live Telemetry Dashboard...\033[0m\n"
 ros2 run controllers gap_node
 
 wait $SIM_PID

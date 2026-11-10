@@ -149,10 +149,10 @@ class GymBridge(Node):
             self.obs, _ , self.done, _ = self.env.reset(np.array([[sx, sy, stheta]]))
             self.ego_scan = list(self.obs['scans'][0])
 
-        # sim physical step timer
+        # sim physical step timer (100 Hz)
         self.drive_timer = self.create_timer(0.01, self.drive_timer_callback)
-        # topic publishing timer
-        self.timer = self.create_timer(0.004, self.timer_callback)
+        # topic publishing timer (50 Hz standard sensor rate to avoid DDS queue backlog)
+        self.timer = self.create_timer(0.02, self.timer_callback)
 
         # transform broadcaster
         self.br = TransformBroadcaster(self)
@@ -247,6 +247,11 @@ class GymBridge(Node):
             self.ego_steer = 0.0
 
     def drive_timer_callback(self):
+        # Freeze car if collision is reported to prevent bouncing into the void
+        if self.obs.get('collisions', [0])[0]:
+            self.ego_requested_speed = 0.0
+            self.ego_steer = 0.0
+
         if self.ego_drive_published and not self.has_opp:
             self.obs, _, self.done, _ = self.env.step(np.array([[self.ego_steer, self.ego_requested_speed]]))
         elif self.ego_drive_published and self.has_opp and self.opp_drive_published:
