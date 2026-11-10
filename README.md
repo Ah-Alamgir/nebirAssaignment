@@ -251,12 +251,28 @@ ros2 run controllers gap_node
 
 ---
 
-## 🎥 Video Evidence Submission Checklist
+## 🎥 Video Evidence Submission Guidelines (Professor Requirements)
 
-To achieve the full **2 mandatory points** for video evidence:
-- [x] **Vehicle Driving on Sepang:** The vehicle navigates the entire track smoothly without hitting walls.
-- [x] **Lap Counter Clearly Visible:** Displayed in both the terminal output (`[LAP X/10]`) and floating above the car in RViz (`LAP: X/10`).
-- [x] **Lap Timer Displayed:** Real-time elapsed time shown live, with per-lap completion records logged on the terminal.
+According to the official course grading criteria:
+> **"Students must submit a video demonstrating that their controller works correctly. The video must show:**
+> 1. **The vehicle driving on its assigned track.**
+> 2. **The lap counter clearly visible.**
+> 3. **The timer or lap-by-lap time records displayed on the screen."**
+
+### 📺 Recommended Screen Recording Setup
+To make your submission 100% compliant and crystal clear for your professor:
+1. **Side-by-Side Screen Layout:**
+   - **Left Half of Screen:** RViz2 showing the car driving smoothly around Sepang with:
+     - 3D Floating HUD above the car (`🏎️ LAP X/10 | ⏱️ Timer | ⚡ Speed`)
+     - Large Infield Live Leaderboard with the real-time lap-by-lap records table
+     - Glowing vehicle beacon tracking the car
+   - **Right Half of Screen:** Terminal running `./runsim`, displaying the real-time 5 Hz telemetry dashboard:
+     - Live Lap Counter (`LAP X of 10`)
+     - Live Elapsed Timer (second-by-second)
+     - Live Speed in m/s and km/h
+     - Complete Lap-by-Lap Table (`Lap 1: 79.61 s`, etc.)
+     - Celebratory completion banner upon reaching 10 laps
+2. **Auto-Stop Feature:** After completing 10 consecutive clean laps, the controller brings the car to a safe, controlled stop at the finish line and prints the final competition summary table.
 
 ---
 
