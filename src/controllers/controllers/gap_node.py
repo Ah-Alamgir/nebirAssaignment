@@ -410,16 +410,15 @@ class ReactiveFollowGap(Node):
         self.publish_rviz_hud(x, y)
 
     # =========================================================================
-    # RViz 3D HUD Markers
+    # RViz 3D HUD Markers (Pure ASCII for OGRE Font Compatibility)
     # =========================================================================
     def publish_rviz_hud(self, car_x, car_y):
         """
-        Publishes real-time visual markers to /lap_marker:
+        Publishes clean ASCII 3D text markers to /lap_marker:
           - Marker 0: Floating HUD above the vehicle (Lap counter, timer, speed)
-          - Marker 1: Glowing vehicle beacon highlight
-          - Marker 2: Infield live Leaderboard with full lap-by-lap records
-          - Marker 3: Infield dark background billboard
-          - Marker 4: Start/finish gantry banner
+          - Marker 2: Infield Live Leaderboard with lap-by-lap records (pure ASCII)
+          - Marker 4: Start/finish line label
+          (Deletes old Marker 1 cylinder and Marker 3 black box if present)
         """
         now = self.get_clock().now()
         ts = now.to_msg()
@@ -429,7 +428,18 @@ class ReactiveFollowGap(Node):
         else:
             elapsed = 0.0
 
-        best_str = f"{self.best_lap_time:.2f}s" if self.best_lap_time < float('inf') else "--.--"
+        best_str = f"{self.best_lap_time:.2f}s" if self.best_lap_time < float('inf') else "--.--s"
+        curr_lap_num = min(self.target_laps, self.lap_count + 1)
+
+        # Delete old blue circle (id=1) and black box (id=3) if still in RViz
+        for del_id in (1, 3):
+            m_del = Marker()
+            m_del.header.frame_id = 'map'
+            m_del.header.stamp = ts
+            m_del.ns = 'lap_hud'
+            m_del.id = del_id
+            m_del.action = Marker.DELETE
+            self.marker_pub.publish(m_del)
 
         # ---------------- 1. Car-Follower HUD Text (id=0) ----------------
         m_car = Marker()
@@ -440,42 +450,21 @@ class ReactiveFollowGap(Node):
         m_car.type = Marker.TEXT_VIEW_FACING
         m_car.action = Marker.ADD
         m_car.pose.position.x = car_x
-        m_car.pose.position.y = car_y
-        m_car.pose.position.z = 2.8
+        m_car.pose.position.y = car_y + 2.2
+        m_car.pose.position.z = 2.0
         m_car.pose.orientation.w = 1.0
-        m_car.scale.z = 2.0  # Large, readable text height
+        m_car.scale.z = 2.2
         m_car.color.r = 1.0
-        m_car.color.g = 0.90
-        m_car.color.b = 0.10
+        m_car.color.g = 0.95
+        m_car.color.b = 0.0
         m_car.color.a = 1.0
         if self.race_finished:
-            m_car.text = f"🏁 FINISHED 10 LAPS! | BEST: {best_str}"
+            m_car.text = f"FINISHED 10/10 LAPS! | BEST: {best_str}"
         else:
-            m_car.text = f"🏎️ LAP {self.lap_count + 1}/{self.target_laps} | ⏱️ {elapsed:.1f}s | ⚡ {self.current_speed:.1f} m/s"
+            m_car.text = f"LAP: {curr_lap_num}/{self.target_laps} | TIME: {elapsed:.1f}s | BEST: {best_str} | {self.current_speed:.1f} m/s"
         self.marker_pub.publish(m_car)
 
-        # ---------------- 2. Vehicle Beacon Ring (id=1) ----------------
-        m_beacon = Marker()
-        m_beacon.header.frame_id = 'map'
-        m_beacon.header.stamp = ts
-        m_beacon.ns = 'lap_hud'
-        m_beacon.id = 1
-        m_beacon.type = Marker.CYLINDER
-        m_beacon.action = Marker.ADD
-        m_beacon.pose.position.x = car_x
-        m_beacon.pose.position.y = car_y
-        m_beacon.pose.position.z = 0.05
-        m_beacon.pose.orientation.w = 1.0
-        m_beacon.scale.x = 1.6
-        m_beacon.scale.y = 1.6
-        m_beacon.scale.z = 0.08
-        m_beacon.color.r = 0.2
-        m_beacon.color.g = 0.8
-        m_beacon.color.b = 1.0
-        m_beacon.color.a = 0.6
-        self.marker_pub.publish(m_beacon)
-
-        # ---------------- 3. Infield Live Scoreboard Text (id=2) ----------------
+        # ---------------- 2. Infield Live Scoreboard Text (id=2) ----------------
         m_board = Marker()
         m_board.header.frame_id = 'map'
         m_board.header.stamp = ts
@@ -483,70 +472,35 @@ class ReactiveFollowGap(Node):
         m_board.id = 2
         m_board.type = Marker.TEXT_VIEW_FACING
         m_board.action = Marker.ADD
-        m_board.pose.position.x = -20.0
-        m_board.pose.position.y = 15.0
+        m_board.pose.position.x = -21.0
+        m_board.pose.position.y = -12.0
         m_board.pose.position.z = 1.5
         m_board.pose.orientation.w = 1.0
-        m_board.scale.z = 2.0  # Crisp 2-meter tall characters
-        m_board.color.r = 0.95
-        m_board.color.g = 0.98
+        m_board.scale.z = 2.0
+        m_board.color.r = 1.0
+        m_board.color.g = 1.0
         m_board.color.b = 1.0
         m_board.color.a = 1.0
 
-        # Construct multi-line leaderboard table
-        status_txt = "🟢 RACING" if not self.race_finished else "🏁 FINISHED (10/10)"
-        curr_lap_num = min(self.target_laps, self.lap_count + 1)
+        status_txt = "RACING" if not self.race_finished else "FINISHED (10/10)"
         board_lines = [
-            "╔═══════════════════════════════════════════════════╗",
-            "║       🏁 F1TENTH AUTONOMOUS RACING TELEMETRY      ║",
-            "║   Driver: Nevir Nafiz Molla  |  Group: 3 (Sepang) ║",
-            "║   Target: 10 Consecutive Clean Laps (0 Collision) ║",
-            "╠═══════════════════════════════════════════════════╣",
-            f"║   STATUS      : {status_txt:<33} ║",
-            f"║   LAP COUNTER : LAP {curr_lap_num:2d} of {self.target_laps:2d}                         ║",
-            f"║   LIVE TIMER  : ⏱️  {elapsed:5.1f} s                           ║",
-            f"║   LIVE SPEED  : ⚡  {self.current_speed:4.1f} m/s ({self.current_speed * 3.6:4.1f} km/h)              ║",
-            f"║   FASTEST LAP : 🏆  {best_str:<30} ║",
-            "╠═══════════════════════════════════════════════════╣",
-            "║   LAP-BY-LAP RECORDS:                             ║"
+            f"=== SEPANG LAP RECORDS ({status_txt}) ===",
+            f"LAP: {curr_lap_num}/{self.target_laps} | TIMER: {elapsed:5.1f}s | BEST: {best_str}",
+            "----------------------------------------"
         ]
 
         for i in range(1, self.target_laps + 1):
             if i <= len(self.lap_times):
                 t = self.lap_times[i - 1]
-                star = " ⭐ FASTEST" if t == self.best_lap_time else ""
-                board_lines.append(f"║     ✓ Lap {i:02d} : {t:6.2f} s{star:<18} ║")
+                star = " *BEST*" if t == self.best_lap_time else ""
+                board_lines.append(f"Lap {i:02d}: {t:6.2f} s{star}")
             elif i == curr_lap_num and not self.race_finished:
-                board_lines.append(f"║     ▶ Lap {i:02d} : [ RACING: {elapsed:5.1f} s ]               ║")
-            else:
-                board_lines.append(f"║     - Lap {i:02d} : --.-- s                             ║")
+                board_lines.append(f"Lap {i:02d}: {elapsed:6.1f} s (Running)")
 
-        board_lines.append("╚═══════════════════════════════════════════════════╝")
         m_board.text = "\n".join(board_lines)
         self.marker_pub.publish(m_board)
 
-        # ---------------- 4. Infield Scoreboard Backdrop (id=3) ----------------
-        m_bg = Marker()
-        m_bg.header.frame_id = 'map'
-        m_bg.header.stamp = ts
-        m_bg.ns = 'lap_hud'
-        m_bg.id = 3
-        m_bg.type = Marker.CUBE
-        m_bg.action = Marker.ADD
-        m_bg.pose.position.x = -20.0
-        m_bg.pose.position.y = 15.0
-        m_bg.pose.position.z = 0.1
-        m_bg.pose.orientation.w = 1.0
-        m_bg.scale.x = 28.0
-        m_bg.scale.y = 22.0
-        m_bg.scale.z = 0.05
-        m_bg.color.r = 0.05
-        m_bg.color.g = 0.07
-        m_bg.color.b = 0.12
-        m_bg.color.a = 0.82
-        self.marker_pub.publish(m_bg)
-
-        # ---------------- 5. Start/Finish Line Gantry (id=4) ----------------
+        # ---------------- 3. Start/Finish Line Label (id=4) ----------------
         m_gantry = Marker()
         m_gantry.header.frame_id = 'map'
         m_gantry.header.stamp = ts
@@ -556,14 +510,14 @@ class ReactiveFollowGap(Node):
         m_gantry.action = Marker.ADD
         m_gantry.pose.position.x = 0.0
         m_gantry.pose.position.y = 0.0
-        m_gantry.pose.position.z = 4.0
+        m_gantry.pose.position.z = 1.5
         m_gantry.pose.orientation.w = 1.0
-        m_gantry.scale.z = 2.2
+        m_gantry.scale.z = 1.8
         m_gantry.color.r = 0.2
         m_gantry.color.g = 1.0
         m_gantry.color.b = 0.4
         m_gantry.color.a = 1.0
-        m_gantry.text = "🏁 START / FINISH LINE 🏁"
+        m_gantry.text = "START / FINISH LINE"
         self.marker_pub.publish(m_gantry)
 
     # =========================================================================
