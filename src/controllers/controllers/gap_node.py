@@ -10,17 +10,17 @@ Target: 10 Consecutive Clean Laps (Zero Collisions) & Fastest Lap Time
 
 Features:
   1. LiDAR Preprocessing: NaN/inf sanitization + 5-beam moving average smoothing.
-  2. Disparity Extender: Proactively inflates wall corners by vehicle half-width.
+  2. Vectorized Disparity Extender: Proactively inflates wall corners by vehicle half-width.
   3. Safety Bubble: Zeros out beams around closest obstacle within safety radius.
-  4. Widest Gap Selection: Traverses non-zero gaps and blends deepest-point (68%)
+  4. Vectorized Widest Gap Selection: Traverses non-zero gaps and blends deepest-point (68%)
      with geometric gap center (32%) for smooth racing apexes.
-  5. Curvature-Adaptive Speed Profiler: Smooth acceleration/braking with 7.8 m/s straights.
+  5. Curvature + Forward-Cone Lookahead Speed Profiler: 11.8 m/s straights with
+     proactive physics-based corner entry braking and chicane-safe steering logic.
   6. Bulletproof 2D Segment Start/Finish Line Detection: 0% chance of missed laps.
   7. Auto-Stop on 10 Laps: Smoothly brakes to complete stop at finish line.
-  8. Multi-Element RViz 3D HUD:
+  8. Multi-Element RViz 3D HUD (Pure ASCII for OGRE font compatibility):
      - Infield Telemetry Scoreboard with live lap-by-lap records
      - Floating Car HUD with running timer and speed
-     - Glowing Car Beacon for immediate visual tracking
      - Start/Finish Gantry text
   9. Real-Time High-Frequency Terminal Telemetry Dashboard (5 Hz live update).
 """
@@ -75,22 +75,24 @@ class ReactiveFollowGap(Node):
             String, '/lap_info', 10)
 
         # ----------------- Follow-the-Gap Parameters -----------------
-        self.bubble_radius = 0.48          # Safety bubble radius around obstacles (m)
-        self.max_lidar_dist = 8.6          # Max forward perception horizon (m)
+        self.bubble_radius = 0.46          # Safety bubble radius around obstacles (m)
+        self.max_lidar_dist = 8.8          # Max forward gap-search horizon (m)
         self.fov_deg = 142.0               # Active field of view in degrees (+/- 71 deg)
         self.min_gap_dist = 1.10           # Free-space threshold for traversable gaps (m)
         self.disparity_threshold = 0.28    # Disparity edge step threshold (m)
-        self.car_width_margin = 0.44       # Vehicle half-width expansion margin (m)
+        self.car_width_margin = 0.43       # Vehicle half-width expansion margin (m)
+        self.deep_weight = 0.68            # Blend weight for deepest point vs gap center
 
         # ----------------- Adaptive Speed & Dynamic Profile -----------------
-        self.max_speed = 7.8               # Top speed on long straights (m/s)
-        self.sweeper_speed = 5.8           # Speed on gentle sweeping turns (m/s)
-        self.medium_turn_speed = 4.2       # Speed on medium radius curves (m/s)
-        self.tight_turn_speed = 3.0        # Speed on tight chicanes (m/s)
-        self.min_speed = 2.30              # Speed on sharp hairpins (m/s)
+        self.max_speed = 11.8              # Top speed on long straights (m/s)
+        self.sweeper_speed = 7.8           # Speed on gentle sweeping turns (m/s)
+        self.medium_turn_speed = 5.5       # Speed on medium radius curves (m/s)
+        self.tight_turn_speed = 3.65       # Speed on tight chicanes (m/s)
+        self.min_speed = 2.62              # Speed on sharp hairpins (m/s)
+        self.brake_decel = 5.6             # Proactive lookahead braking profile (m/s^2)
         self.max_steering_angle = 0.4189   # Max steering angle (+/- ~24.0 degrees)
-        self.max_accel = 7.2               # Longitudinal acceleration limit (m/s^2)
-        self.max_decel = 8.5               # Longitudinal braking limit (m/s^2)
+        self.max_accel = 9.0               # Longitudinal acceleration limit (m/s^2)
+        self.max_decel = 9.5               # Longitudinal braking limit (m/s^2)
         self.current_speed = 0.0           # Rate-limited vehicle speed (m/s)
         self.prev_steering = 0.0           # Low-pass filtered previous steering angle
         self.last_drive_time = self.get_clock().now()
@@ -103,7 +105,6 @@ class ReactiveFollowGap(Node):
         self.min_lap_distance = 350.0      # Cooldown distance before next lap can trigger (m)
 
         # Precompute finish line segment coordinates (perpendicular to track heading)
-        # Normal vector: (sin(h), -cos(h))
         nx = self.sin_heading
         ny = -self.cos_heading
         width = 6.0  # Generous 6m span to capture all lateral crossing points
@@ -126,8 +127,10 @@ class ReactiveFollowGap(Node):
         self.first_odom = True
         self.race_started = False
         self.race_finished = False
+        self.deleted_legacy_markers = False
+        self.hud_tick = 0
 
-        # Periodic live telemetry timer (5 Hz screen update)
+        # Periodic live telemetry & RViz HUD timer (5 Hz screen update)
         self.telemetry_timer = self.create_timer(0.2, self.publish_telemetry)
 
         # Print initial startup header
@@ -140,50 +143,57 @@ class ReactiveFollowGap(Node):
         print("👨‍💻  Driver      : Nevir Nafiz Molla | Group 3")
         print("📍  Circuit     : Sepang International Circuit")
         print(f"🎯  Target Goal : {self.target_laps} Consecutive Laps (0 Collisions) & Fastest Lap")
-        print("⚡  Controller  : Disparity-Extender Follow-the-Gap with Dynamic Braking")
+        print("⚡  Controller  : High-Speed Disparity-Extender FTG (11.8 m/s Top Speed)")
         print("=" * 72 + "\n")
         sys.stdout.flush()
 
     # =========================================================================
     # LiDAR Preprocessing & Follow-the-Gap Algorithm
     # =========================================================================
-    def preprocess_lidar(self, ranges):
+    def preprocess_lidar(self, ranges, center_idx, angle_inc):
         """
         Preprocesses raw LiDAR ranges:
           - Sanitizes NaN, infinite, or negative readings.
           - Applies 5-point moving average filter to remove sensor noise.
-          - Clips ranges to max view horizon.
+          - Extracts unclipped forward cone distance for proactive braking.
+          - Clips ranges to max gap-search horizon.
         """
-        proc_ranges = np.array(ranges, dtype=np.float32)
-        proc_ranges = np.nan_to_num(proc_ranges, nan=0.0, posinf=self.max_lidar_dist, neginf=0.0)
+        proc_ranges = np.asarray(ranges, dtype=np.float32)
+        proc_ranges = np.nan_to_num(proc_ranges, nan=0.0, posinf=30.0, neginf=0.0)
 
         kernel_size = 5
-        smoothed = np.convolve(proc_ranges, np.ones(kernel_size) / kernel_size, mode='same')
-        return np.clip(smoothed, 0.0, self.max_lidar_dist)
+        smoothed = np.convolve(proc_ranges, np.ones(kernel_size, dtype=np.float32) / kernel_size, mode='same')
 
-    def apply_disparity_extender(self, ranges, min_i, max_i, angle_inc):
+        cone_half = int(math.radians(3.5) / angle_inc)
+        true_front_dist = float(np.min(smoothed[center_idx - cone_half : center_idx + cone_half + 1]))
+
+        return np.clip(smoothed, 0.0, self.max_lidar_dist), true_front_dist
+
+    def apply_disparity_extender(self, proc_ranges, min_i, max_i, angle_inc):
         """
-        Extends disparities (sharp depth discontinuities at corner edges)
-        by the car half-width margin to prevent the vehicle from clipping inside walls.
+        Vectorized disparity extender: inflates sharp depth discontinuities
+        at corner edges by the vehicle half-width margin.
         """
-        ext_ranges = np.copy(ranges)
-        for i in range(min_i, max_i - 1):
-            diff = ext_ranges[i] - ext_ranges[i + 1]
-            if abs(diff) > self.disparity_threshold:
-                if diff > 0:
-                    r_close = ext_ranges[i + 1]
-                    if r_close > 0.05:
-                        ang_ext = math.atan2(self.car_width_margin, r_close)
-                        n_beams = int(ang_ext / angle_inc)
-                        start_k = max(min_i, i - n_beams + 1)
-                        ext_ranges[start_k:i + 1] = np.minimum(ext_ranges[start_k:i + 1], r_close)
-                else:
-                    r_close = ext_ranges[i]
-                    if r_close > 0.05:
-                        ang_ext = math.atan2(self.car_width_margin, r_close)
-                        n_beams = int(ang_ext / angle_inc)
-                        end_k = min(max_i, i + 1 + n_beams)
-                        ext_ranges[i + 1:end_k] = np.minimum(ext_ranges[i + 1:end_k], r_close)
+        ext_ranges = np.copy(proc_ranges)
+        diffs = ext_ranges[min_i:max_i - 1] - ext_ranges[min_i + 1:max_i]
+        disp_indices = np.where(np.abs(diffs) > self.disparity_threshold)[0] + min_i
+
+        for i in disp_indices:
+            diff = diffs[i - min_i]
+            if diff > 0:
+                r_close = proc_ranges[i + 1]
+                if r_close > 0.05:
+                    ang_ext = math.atan(self.car_width_margin / r_close)
+                    n_beams = int(ang_ext / angle_inc)
+                    start_k = max(min_i, i - n_beams + 1)
+                    ext_ranges[start_k:i + 1] = np.minimum(ext_ranges[start_k:i + 1], r_close)
+            else:
+                r_close = proc_ranges[i]
+                if r_close > 0.05:
+                    ang_ext = math.atan(self.car_width_margin / r_close)
+                    n_beams = int(ang_ext / angle_inc)
+                    end_k = min(max_i, i + 1 + n_beams)
+                    ext_ranges[i + 1:end_k] = np.minimum(ext_ranges[i + 1:end_k], r_close)
         return ext_ranges
 
     def apply_safety_bubble(self, ranges, min_i, max_i, angle_inc):
@@ -192,12 +202,12 @@ class ReactiveFollowGap(Node):
         all laser points inside the vehicle safety bubble.
         """
         ext_ranges = np.copy(ranges)
-        closest_rel_idx = np.argmin(ext_ranges[min_i:max_i])
+        closest_rel_idx = int(np.argmin(ext_ranges[min_i:max_i]))
         closest_idx = min_i + closest_rel_idx
-        min_dist = ext_ranges[closest_idx]
+        min_dist = float(ext_ranges[closest_idx])
 
         if 0.05 < min_dist < 2.5:
-            bubble_angle = math.atan2(self.bubble_radius, min_dist)
+            bubble_angle = math.atan(self.bubble_radius / min_dist)
             b_idx = int(bubble_angle / angle_inc)
             b_start = max(min_i, closest_idx - b_idx)
             b_end = min(max_i, closest_idx + b_idx + 1)
@@ -207,28 +217,23 @@ class ReactiveFollowGap(Node):
 
     def find_max_gap(self, free_space_ranges, min_i, max_i):
         """
-        Finds contiguous spans of non-zero ranges > min_gap_dist
-        and returns (start_index, end_index) of the widest gap.
+        Vectorized search for contiguous spans of ranges > min_gap_dist;
+        returns (start_index, end_index) of the widest gap.
         """
         free_mask = free_space_ranges[min_i:max_i] > self.min_gap_dist
-        gaps = []
-        in_gap = False
-        start = 0
+        padded = np.empty(len(free_mask) + 2, dtype=bool)
+        padded[0] = False
+        padded[-1] = False
+        padded[1:-1] = free_mask
+        transitions = np.flatnonzero(padded[1:] != padded[:-1])
 
-        for idx, val in enumerate(free_mask):
-            if val and not in_gap:
-                in_gap = True
-                start = idx
-            elif not val and in_gap:
-                in_gap = False
-                gaps.append((start + min_i, idx + min_i))
-        if in_gap:
-            gaps.append((start + min_i, max_i))
-
-        if not gaps:
+        if len(transitions) == 0:
             return None
 
-        return max(gaps, key=lambda g: g[1] - g[0])
+        starts = transitions[0::2] + min_i
+        ends = transitions[1::2] + min_i
+        best_k = int(np.argmax(ends - starts))
+        return int(starts[best_k]), int(ends[best_k])
 
     def find_best_point(self, start_i, end_i, ranges):
         """
@@ -239,25 +244,30 @@ class ReactiveFollowGap(Node):
         gap_slice = ranges[start_i:end_i]
         deepest_sub_idx = start_i + int(np.argmax(gap_slice))
         center_sub_idx = (start_i + end_i) // 2
-        return int(0.68 * deepest_sub_idx + 0.32 * center_sub_idx)
+        return int(self.deep_weight * deepest_sub_idx + (1.0 - self.deep_weight) * center_sub_idx)
 
-    def calculate_speed(self, steering_angle, front_dist, dt):
+    def calculate_speed(self, eff_steer, front_dist, true_front_dist, dt):
         """
-        Calculates target velocity dynamically based on steering curvature
-        and forward distance, applying smooth acceleration/deceleration limits.
+        Calculates target velocity dynamically based on effective steering curvature
+        and forward lookahead distance, applying smooth acceleration/braking limits.
         """
-        abs_steer = abs(steering_angle)
-
-        if abs_steer < 0.05 and front_dist > 5.5:
+        if eff_steer < 0.05 and front_dist > 5.5:
             target_speed = self.max_speed
-        elif abs_steer < 0.10 and front_dist > 4.0:
+        elif eff_steer < 0.10 and front_dist > 4.0:
             target_speed = self.sweeper_speed
-        elif abs_steer < 0.17:
+        elif eff_steer < 0.17:
             target_speed = self.medium_turn_speed
-        elif abs_steer < 0.25:
+        elif eff_steer < 0.25:
             target_speed = self.tight_turn_speed
         else:
             target_speed = self.min_speed
+
+        # Proactive forward braking curve before corner entry
+        if true_front_dist < 14.0:
+            v_brake_limit = math.sqrt(
+                max(self.tight_turn_speed ** 2, 2.0 * self.brake_decel * max(0.0, true_front_dist - 2.6))
+            )
+            target_speed = min(target_speed, v_brake_limit)
 
         # Slew rate limiter (smooth acceleration and threshold braking)
         if target_speed > self.current_speed:
@@ -295,8 +305,8 @@ class ReactiveFollowGap(Node):
         min_i = max(0, center_idx - span_idx)
         max_i = min(len(data.ranges), center_idx + span_idx)
 
-        # 1. Preprocess LiDAR
-        proc_ranges = self.preprocess_lidar(data.ranges)
+        # 1. Preprocess LiDAR & extract unclipped forward lookahead distance
+        proc_ranges, true_front_dist = self.preprocess_lidar(data.ranges, center_idx, data.angle_increment)
 
         # 2. Disparity Extender
         ext_ranges = self.apply_disparity_extender(proc_ranges, min_i, max_i, data.angle_increment)
@@ -316,13 +326,15 @@ class ReactiveFollowGap(Node):
         raw_steering = (target_idx - center_idx) * data.angle_increment
         raw_steering = float(np.clip(raw_steering, -self.max_steering_angle, self.max_steering_angle))
 
-        # First-order low-pass filter on steering
-        filtered_steering = 0.20 * self.prev_steering + 0.80 * raw_steering
+        # Rate-adaptive low-pass filter & chicane-safe effective steering
+        alpha = 0.82 if dt <= 0.012 else 0.90
+        filtered_steering = (1.0 - alpha) * self.prev_steering + alpha * raw_steering
+        eff_steer = max(abs(raw_steering), abs(filtered_steering), 0.70 * abs(self.prev_steering))
         self.prev_steering = filtered_steering
 
         # Dynamic speed calculation
-        front_clearance = bubble_ranges[center_idx]
-        speed = self.calculate_speed(filtered_steering, front_clearance, dt)
+        front_clearance = float(bubble_ranges[center_idx])
+        speed = self.calculate_speed(eff_steer, front_clearance, true_front_dist, dt)
 
         # Publish drive command
         drive_msg = AckermannDriveStamped()
@@ -401,24 +413,21 @@ class ReactiveFollowGap(Node):
 
             self.current_lap_start_time = curr_time
             self.total_lap_distance = 0.0
+            self.publish_rviz_hud(x, y)
 
         self.prev_s = s_curr
         self.prev_x = x
         self.prev_y = y
-
-        # Update 3D RViz HUD Markers
-        self.publish_rviz_hud(x, y)
 
     # =========================================================================
     # RViz 3D HUD Markers (Pure ASCII for OGRE Font Compatibility)
     # =========================================================================
     def publish_rviz_hud(self, car_x, car_y):
         """
-        Publishes clean ASCII 3D text markers to /lap_marker:
+        Publishes clean ASCII 3D text markers to /lap_marker at 5 Hz:
           - Marker 0: Floating HUD above the vehicle (Lap counter, timer, speed)
           - Marker 2: Infield Live Leaderboard with lap-by-lap records (pure ASCII)
           - Marker 4: Start/finish line label
-          (Deletes old Marker 1 cylinder and Marker 3 black box if present)
         """
         now = self.get_clock().now()
         ts = now.to_msg()
@@ -431,15 +440,16 @@ class ReactiveFollowGap(Node):
         best_str = f"{self.best_lap_time:.2f}s" if self.best_lap_time < float('inf') else "--.--s"
         curr_lap_num = min(self.target_laps, self.lap_count + 1)
 
-        # Delete old blue circle (id=1) and black box (id=3) if still in RViz
-        for del_id in (1, 3):
+        # Delete old black box (id=3) once on startup
+        if not self.deleted_legacy_markers:
             m_del = Marker()
             m_del.header.frame_id = 'map'
             m_del.header.stamp = ts
             m_del.ns = 'lap_hud'
-            m_del.id = del_id
+            m_del.id = 3
             m_del.action = Marker.DELETE
             self.marker_pub.publish(m_del)
+            self.deleted_legacy_markers = True
 
         # ---------------- 1. Car-Follower HUD Text (id=0) ----------------
         m_car = Marker()
@@ -463,6 +473,27 @@ class ReactiveFollowGap(Node):
         else:
             m_car.text = f"LAP: {curr_lap_num}/{self.target_laps} | TIME: {elapsed:.1f}s | BEST: {best_str} | {self.current_speed:.1f} m/s"
         self.marker_pub.publish(m_car)
+
+        # ---------------- 2. High-Visibility Racecar Marker (id=1) ----------------
+        m_dot = Marker()
+        m_dot.header.frame_id = 'map'
+        m_dot.header.stamp = ts
+        m_dot.ns = 'lap_hud'
+        m_dot.id = 1
+        m_dot.type = Marker.SPHERE
+        m_dot.action = Marker.ADD
+        m_dot.pose.position.x = car_x
+        m_dot.pose.position.y = car_y
+        m_dot.pose.position.z = 0.3
+        m_dot.pose.orientation.w = 1.0
+        m_dot.scale.x = 1.2
+        m_dot.scale.y = 1.2
+        m_dot.scale.z = 0.6
+        m_dot.color.r = 1.0
+        m_dot.color.g = 0.2
+        m_dot.color.b = 0.1
+        m_dot.color.a = 0.95
+        self.marker_pub.publish(m_dot)
 
         # ---------------- 2. Infield Live Scoreboard Text (id=2) ----------------
         m_board = Marker()
@@ -525,9 +556,16 @@ class ReactiveFollowGap(Node):
     # =========================================================================
     def publish_telemetry(self):
         """
-        Publishes 5 Hz clean real-time console telemetry updates.
+        Publishes 5 Hz clean real-time console telemetry and 3D RViz HUD updates.
         """
-        if not self.race_started or self.race_finished:
+        if not self.race_started:
+            return
+
+        self.hud_tick += 1
+        if self.hud_tick % 2 == 0 or self.race_finished:
+            self.publish_rviz_hud(self.car_x, self.car_y)
+
+        if self.race_finished:
             return
 
         elapsed = (self.get_clock().now() - self.current_lap_start_time).nanoseconds / 1e9

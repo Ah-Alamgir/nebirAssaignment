@@ -35,6 +35,8 @@ from ackermann_msgs.msg import AckermannDriveStamped
 from tf2_ros import TransformBroadcaster
 
 import os
+import time
+from array import array
 import gym
 import numpy as np
 from transforms3d import euler
@@ -135,8 +137,8 @@ class GymBridge(Node):
             self.opp_steer = 0.0
             self.opp_collision = False
             self.obs, _ , self.done, _ = self.env.reset(np.array([[sx, sy, stheta], [sx1, sy1, stheta1]]))
-            self.ego_scan = list(self.obs['scans'][0])
-            self.opp_scan = list(self.obs['scans'][1])
+            self.ego_scan = array('f', self.obs['scans'][0].astype(np.float32).tobytes())
+            self.opp_scan = array('f', self.obs['scans'][1].astype(np.float32).tobytes())
 
             opp_scan_topic = self.get_parameter('opp_scan_topic').value
             opp_odom_topic = self.opp_namespace + '/' + self.get_parameter('opp_odom_topic').value
@@ -147,7 +149,10 @@ class GymBridge(Node):
         else:
             self.has_opp = False
             self.obs, _ , self.done, _ = self.env.reset(np.array([[sx, sy, stheta]]))
-            self.ego_scan = list(self.obs['scans'][0])
+            self.ego_scan = array('f', self.obs['scans'][0].astype(np.float32).tobytes())
+
+        self.last_sim_wall_time = None
+        self.sim_time_debt = 0.0
 
         # sim physical step timer (100 Hz)
         self.drive_timer = self.create_timer(0.01, self.drive_timer_callback)
@@ -252,10 +257,34 @@ class GymBridge(Node):
             self.ego_requested_speed = 0.0
             self.ego_steer = 0.0
 
-        if self.ego_drive_published and not self.has_opp:
-            self.obs, _, self.done, _ = self.env.step(np.array([[self.ego_steer, self.ego_requested_speed]]))
-        elif self.ego_drive_published and self.has_opp and self.opp_drive_published:
-            self.obs, _, self.done, _ = self.env.step(np.array([[self.ego_steer, self.ego_requested_speed], [self.opp_steer, self.opp_requested_speed]]))
+        now_wall = time.perf_counter()
+        if not self.ego_drive_published:
+            self.last_sim_wall_time = now_wall
+            self.sim_time_debt = 0.0
+            return
+
+        if self.last_sim_wall_time is None:
+            self.last_sim_wall_time = now_wall
+            steps_to_run = 1
+        else:
+            dt_wall = min(0.05, max(0.0, now_wall - self.last_sim_wall_time))
+            self.last_sim_wall_time = now_wall
+            self.sim_time_debt += dt_wall
+            steps_to_run = int(self.sim_time_debt / 0.01)
+            if steps_to_run < 1:
+                steps_to_run = 1
+            elif steps_to_run > 2:
+                steps_to_run = 2
+            self.sim_time_debt = max(0.0, self.sim_time_debt - steps_to_run * 0.01)
+
+        for _ in range(steps_to_run):
+            if self.obs.get('collisions', [0])[0]:
+                self.ego_requested_speed = 0.0
+                self.ego_steer = 0.0
+            if not self.has_opp:
+                self.obs, _, self.done, _ = self.env.step(np.array([[self.ego_steer, self.ego_requested_speed]]))
+            elif self.opp_drive_published:
+                self.obs, _, self.done, _ = self.env.step(np.array([[self.ego_steer, self.ego_requested_speed], [self.opp_steer, self.opp_requested_speed]]))
         self._update_sim_state()
 
     def timer_callback(self):
@@ -292,9 +321,9 @@ class GymBridge(Node):
         self._publish_wheel_transforms(ts)
 
     def _update_sim_state(self):
-        self.ego_scan = list(self.obs['scans'][0])
+        self.ego_scan = array('f', self.obs['scans'][0].astype(np.float32).tobytes())
         if self.has_opp:
-            self.opp_scan = list(self.obs['scans'][1])
+            self.opp_scan = array('f', self.obs['scans'][1].astype(np.float32).tobytes())
             self.opp_pose[0] = self.obs['poses_x'][1]
             self.opp_pose[1] = self.obs['poses_y'][1]
             self.opp_pose[2] = self.obs['poses_theta'][1]

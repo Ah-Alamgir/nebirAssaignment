@@ -6,16 +6,31 @@
 # Driver: Nevir Nafiz Molla
 # ==============================================================================
 
-# Ensure script halts cleanly on Ctrl+C
+# Ensure script halts cleanly on Ctrl+C or terminal close
 cleanup() {
     echo -e "\n\033[1;33m[!] Stopping all simulation nodes and RViz...\033[0m"
-    kill 0 2>/dev/null || true
     pkill -f "gym_bridge" 2>/dev/null || true
     pkill -f "gap_node" 2>/dev/null || true
     pkill -f "rviz2" 2>/dev/null || true
+    pkill -f "map_server" 2>/dev/null || true
+    pkill -f "lifecycle_manager" 2>/dev/null || true
+    pkill -f "robot_state_publisher" 2>/dev/null || true
     exit 0
 }
-trap cleanup SIGINT SIGTERM
+trap cleanup SIGINT SIGTERM SIGHUP
+
+# Clean up any leftover processes from previous runs before starting
+pkill -f "gym_bridge" 2>/dev/null || true
+pkill -f "gap_node" 2>/dev/null || true
+pkill -f "rviz2" 2>/dev/null || true
+pkill -f "map_server" 2>/dev/null || true
+pkill -f "lifecycle_manager" 2>/dev/null || true
+pkill -f "robot_state_publisher" 2>/dev/null || true
+sleep 0.5
+
+# Ensure WSLg X11/Wayland display variables are set
+export DISPLAY="${DISPLAY:-:0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 
 # Robustly resolve script location even if invoked through symlinks
 SOURCE="${BASH_SOURCE[0]}"
@@ -43,10 +58,17 @@ else
     exit 1
 fi
 
-# 2. Check and build workspace if needed
+# 2. Check and build workspace if needed, and always sync latest Python/RViz sources into build/
 if [ ! -f "$SCRIPT_DIR/install/setup.bash" ]; then
     echo -e "\033[1;33m[*] Building workspace with colcon...\033[0m"
     colcon build --symlink-install
+else
+    if [ -d "$SCRIPT_DIR/build/controllers/controllers" ]; then
+        cp -f "$SCRIPT_DIR/src/controllers/controllers/"*.py "$SCRIPT_DIR/build/controllers/controllers/" 2>/dev/null || true
+    fi
+    if [ -d "$SCRIPT_DIR/build/f1tenth_gym_ros/f1tenth_gym_ros" ]; then
+        cp -f "$SCRIPT_DIR/src/f1tenth_gym_ros/f1tenth_gym_ros/"*.py "$SCRIPT_DIR/build/f1tenth_gym_ros/f1tenth_gym_ros/" 2>/dev/null || true
+    fi
 fi
 
 # 3. Source local workspace

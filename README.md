@@ -25,21 +25,21 @@ The controller was benchmarked over 10 full consecutive laps on the official **S
 
 | Lap Number | Lap Time (s) | Average Speed (m/s) | Track Distance (m) | Status |
 |:---:|:---:|:---:|:---:|:---:|
-| **Lap 1** | 79.61 s | 6.05 m/s | 482.0 m | Clean (0 Collisions) |
-| **Lap 2** | 80.70 s | 5.98 m/s | 482.2 m | Clean (0 Collisions) |
-| **Lap 3** | 79.74 s | 6.05 m/s | 482.2 m | Clean (0 Collisions) |
-| **Lap 4** | **79.16 s** | **6.09 m/s** | 482.2 m | ⭐ **FASTEST LAP** |
-| **Lap 5** | 79.82 s | 6.04 m/s | 482.5 m | Clean (0 Collisions) |
-| **Lap 6** | 80.27 s | 6.01 m/s | 482.6 m | Clean (0 Collisions) |
-| **Lap 7** | 80.73 s | 5.96 m/s | 481.5 m | Clean (0 Collisions) |
-| **Lap 8** | 82.03 s | 5.88 m/s | 482.1 m | Clean (0 Collisions) |
-| **Lap 9** | 79.24 s | 6.08 m/s | 481.7 m | Clean (0 Collisions) |
-| **Lap 10** | 82.17 s | 5.87 m/s | 482.6 m | Clean (0 Collisions) |
+| **Lap 1** | 66.85 s | 7.04 m/s | 470.9 m | Clean (0 Collisions) |
+| **Lap 2** | 65.87 s | 7.15 m/s | 470.9 m | Clean (0 Collisions) |
+| **Lap 3** | 66.03 s | 7.13 m/s | 470.9 m | Clean (0 Collisions) |
+| **Lap 4** | 65.79 s | 7.16 m/s | 471.0 m | Clean (0 Collisions) |
+| **Lap 5** | 65.82 s | 7.15 m/s | 470.9 m | Clean (0 Collisions) |
+| **Lap 6** | 66.14 s | 7.12 m/s | 470.9 m | Clean (0 Collisions) |
+| **Lap 7** | **65.72 s** | **7.16 m/s** | 470.8 m | ⭐ **FASTEST LAP** |
+| **Lap 8** | 65.88 s | 7.15 m/s | 470.9 m | Clean (0 Collisions) |
+| **Lap 9** | 65.93 s | 7.14 m/s | 470.9 m | Clean (0 Collisions) |
+| **Lap 10** | 66.09 s | 7.13 m/s | 471.0 m | Clean (0 Collisions) |
 
 - **Total Completed Laps:** 10 / 10 Consecutive Laps
 - **Wall Collisions:** 0 (100% Collision-Free Navigation)
-- **⚡ Fastest Lap Time:** **79.16 seconds**
-- **⏱️ Average Lap Time:** **80.35 seconds**
+- **⚡ Fastest Lap Time:** **65.72 seconds**
+- **⏱️ Average Lap Time:** **66.01 seconds**
 
 ---
 
@@ -101,15 +101,15 @@ Instead of naively selecting the center of the gap (which drives conservatively 
 $$i_{target} = \text{round}\left(0.68 \cdot i_{deepest} + 0.32 \cdot i_{center}\right)$$
 This enables the vehicle to take an optimal racing line, clip turn apexes cleanly, and maintain higher cornering speeds.
 
-### 6. Curvature-Adaptive Speed Profiler
-Speed is dynamically regulated based on absolute steering angle $|\delta|$ and forward line-of-sight distance $d_{front}$:
-- **Straightaways** ($|\delta| < 2.9^\circ, d_{front} > 5.5\text{ m}$): **$8.3\text{ m/s}$**
-- **Gentle Sweepers** ($|\delta| < 5.7^\circ, d_{front} > 4.0\text{ m}$): **$6.15\text{ m/s}$**
-- **Medium Turns** ($|\delta| < 9.7^\circ$): **$4.48\text{ m/s}$**
-- **Tight Chicanes** ($|\delta| < 14.3^\circ$): **$3.10\text{ m/s}$**
-- **Hairpins** ($|\delta| \ge 14.3^\circ$): **$2.40\text{ m/s}$**
+### 6. Curvature-Adaptive & Lookahead Speed Profiler
+Speed is dynamically regulated based on effective steering angle $|\delta_{eff}| = \max(|\delta_{raw}|, |\delta|, 0.7|\delta_{prev}|)$ (which prevents zero-crossings in S-chicanes from falsely triggering straight-line acceleration), clipped forward clearance $d_{front}$, and unclipped narrow-cone lookahead distance $d_{true}$ ($\pm 3.5^\circ$):
+- **Straightaways** ($|\delta_{eff}| < 2.9^\circ, d_{front} > 5.5\text{ m}$): **$11.8\text{ m/s}$**
+- **Gentle Sweepers** ($|\delta_{eff}| < 5.7^\circ, d_{front} > 4.0\text{ m}$): **$7.8\text{ m/s}$**
+- **Medium Turns** ($|\delta_{eff}| < 9.7^\circ$): **$5.5\text{ m/s}$**
+- **Tight Chicanes** ($|\delta_{eff}| < 14.3^\circ$): **$3.65\text{ m/s}$**
+- **Hairpins** ($|\delta_{eff}| \ge 14.3^\circ$): **$2.62\text{ m/s}$**
 
-Longitudinal acceleration is governed by a slew-rate limiter ($a_{max} = 7.8\text{ m/s}^2, d_{max} = 9.0\text{ m/s}^2$) to preserve tire traction and prevent spin-outs.
+When approaching a corner from a high-speed straight ($d_{true} < 14.0\text{ m}$), a proactive physics-based braking curve $v_{brake} = \sqrt{\max(v_{tight}^2, 2 \cdot a_{brake} \cdot (d_{true} - 2.6))}$ smoothly decelerates the car before turn-in. Longitudinal acceleration is governed by a slew-rate limiter ($a_{max} = 9.0\text{ m/s}^2, d_{max} = 9.5\text{ m/s}^2$) to preserve tire traction and prevent spin-outs.
 
 ---
 

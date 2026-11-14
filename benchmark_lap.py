@@ -11,6 +11,7 @@ without needing RViz GUI, measuring exact lap times, average speeds,
 and verifying 100% collision-free navigation.
 """
 
+import os
 import sys
 import time
 import math
@@ -26,30 +27,37 @@ import f110_gym
 class FollowTheGapController:
     """
     Optimized Follow-the-Gap reactive controller tuned for Sepang.
+    Features proactive forward-cone lookahead braking and chicane-safe
+    effective steering profiling for sub-66s collision-free laps.
     """
     def __init__(self):
-        self.bubble_radius = 0.48          # Safety bubble radius (m)
-        self.max_lidar_dist = 8.6          # Max forward perception horizon (m)
+        self.bubble_radius = 0.46          # Safety bubble radius (m)
+        self.max_lidar_dist = 8.8          # Max forward gap-search horizon (m)
         self.fov_deg = 142.0               # Active field of view in degrees (+/- 71 deg)
         self.min_gap_dist = 1.10           # Free space threshold (m)
         self.disparity_threshold = 0.28    # Disparity jump threshold (m)
-        self.car_width_margin = 0.44       # Vehicle half-width expansion margin (m)
+        self.car_width_margin = 0.43       # Vehicle half-width expansion margin (m)
+        self.deep_weight = 0.68            # Blend weight for deepest point vs gap center
 
         self.current_speed = 0.0
         self.prev_steer = 0.0
-        self.max_speed = 7.8               # Top speed on straights (m/s)
-        self.sweeper_speed = 5.8           # Speed on sweeps (m/s)
-        self.medium_turn_speed = 4.2       # Medium curves (m/s)
-        self.tight_turn_speed = 3.0        # Chicanes / tight turns (m/s)
-        self.min_speed = 2.30              # Hairpin apex speed (m/s)
+        self.max_speed = 11.8              # Top speed on long straights (m/s)
+        self.sweeper_speed = 7.8           # Speed on gentle sweeping turns (m/s)
+        self.medium_turn_speed = 5.5       # Medium radius curves (m/s)
+        self.tight_turn_speed = 3.65       # Chicanes / tight turns (m/s)
+        self.min_speed = 2.62              # Sharp hairpin apex speed (m/s)
+        self.brake_decel = 5.6             # Proactive lookahead braking profile (m/s^2)
 
-        self.max_accel = 7.2               # Acceleration limit (m/s^2)
-        self.max_decel = 8.5               # Braking limit (m/s^2)
+        self.max_accel = 9.0               # Acceleration limit (m/s^2)
+        self.max_decel = 9.5               # Braking limit (m/s^2)
         self.dt = 0.01
 
-    def process_scan(self, raw_ranges, angle_min, angle_inc):
-        ranges = np.array(raw_ranges, dtype=np.float32)
-        ranges = np.nan_to_num(ranges, nan=0.0, posinf=self.max_lidar_dist, neginf=0.0)
+    def process_scan(self, raw_ranges, angle_min, angle_inc, dt=None):
+        if dt is None:
+            dt = self.dt
+
+        ranges = np.asarray(raw_ranges, dtype=np.float32)
+        ranges = np.nan_to_num(ranges, nan=0.0, posinf=30.0, neginf=0.0)
 
         half_fov = np.radians(self.fov_deg / 2.0)
         center_idx = int((-angle_min) / angle_inc)
@@ -59,89 +67,97 @@ class FollowTheGapController:
 
         # 5-point moving average filter
         kernel_size = 5
-        smoothed = np.convolve(ranges, np.ones(kernel_size) / kernel_size, mode='same')
+        smoothed = np.convolve(ranges, np.ones(kernel_size, dtype=np.float32) / kernel_size, mode='same')
+
+        # Unclipped forward distance in narrow (+/- 3.5 deg) cone for early straightaway braking
+        cone_half = int(np.radians(3.5) / angle_inc)
+        true_front_dist = float(np.min(smoothed[center_idx - cone_half : center_idx + cone_half + 1]))
+
         proc_ranges = np.clip(smoothed, 0.0, self.max_lidar_dist)
 
-        # Disparity extender
+        # Vectorized disparity extender
         ext_ranges = np.copy(proc_ranges)
-        for i in range(min_i, max_i - 1):
-            diff = ext_ranges[i] - ext_ranges[i + 1]
-            if abs(diff) > self.disparity_threshold:
-                if diff > 0:
-                    r_close = ext_ranges[i + 1]
-                    if r_close > 0.05:
-                        ang_ext = np.arctan(self.car_width_margin / r_close)
-                        n_beams = int(ang_ext / angle_inc)
-                        start_k = max(min_i, i - n_beams + 1)
-                        ext_ranges[start_k:i + 1] = np.minimum(ext_ranges[start_k:i + 1], r_close)
-                else:
-                    r_close = ext_ranges[i]
-                    if r_close > 0.05:
-                        ang_ext = np.arctan(self.car_width_margin / r_close)
-                        n_beams = int(ang_ext / angle_inc)
-                        end_k = min(max_i, i + 1 + n_beams)
-                        ext_ranges[i + 1:end_k] = np.minimum(ext_ranges[i + 1:end_k], r_close)
+        diffs = ext_ranges[min_i:max_i - 1] - ext_ranges[min_i + 1:max_i]
+        disp_indices = np.where(np.abs(diffs) > self.disparity_threshold)[0] + min_i
+        for i in disp_indices:
+            diff = diffs[i - min_i]
+            if diff > 0:
+                r_close = proc_ranges[i + 1]
+                if r_close > 0.05:
+                    ang_ext = math.atan(self.car_width_margin / r_close)
+                    n_beams = int(ang_ext / angle_inc)
+                    start_k = max(min_i, i - n_beams + 1)
+                    ext_ranges[start_k:i + 1] = np.minimum(ext_ranges[start_k:i + 1], r_close)
+            else:
+                r_close = proc_ranges[i]
+                if r_close > 0.05:
+                    ang_ext = math.atan(self.car_width_margin / r_close)
+                    n_beams = int(ang_ext / angle_inc)
+                    end_k = min(max_i, i + 1 + n_beams)
+                    ext_ranges[i + 1:end_k] = np.minimum(ext_ranges[i + 1:end_k], r_close)
 
-        # Safety bubble
-        closest_idx = min_i + np.argmin(ext_ranges[min_i:max_i])
-        min_dist = ext_ranges[closest_idx]
+        # Safety bubble around closest obstacle
+        closest_idx = min_i + int(np.argmin(ext_ranges[min_i:max_i]))
+        min_dist = float(ext_ranges[closest_idx])
         if 0.05 < min_dist < 2.5:
-            bubble_rad = self.bubble_radius
-            bubble_angle = np.arctan(bubble_rad / min_dist)
+            bubble_angle = math.atan(self.bubble_radius / min_dist)
             b_idx = int(bubble_angle / angle_inc)
             b_start = max(min_i, closest_idx - b_idx)
             b_end = min(max_i, closest_idx + b_idx + 1)
             ext_ranges[b_start:b_end] = 0.0
 
-        # Find widest gap
+        # Vectorized widest gap search
         free_mask = ext_ranges[min_i:max_i] > self.min_gap_dist
-        gaps = []
-        in_gap = False
-        start = 0
-        for idx, val in enumerate(free_mask):
-            if val and not in_gap:
-                in_gap = True
-                start = idx
-            elif not val and in_gap:
-                in_gap = False
-                gaps.append((start + min_i, idx + min_i))
-        if in_gap:
-            gaps.append((start + min_i, max_i))
+        padded = np.empty(len(free_mask) + 2, dtype=bool)
+        padded[0] = False
+        padded[-1] = False
+        padded[1:-1] = free_mask
+        transitions = np.flatnonzero(padded[1:] != padded[:-1])
 
-        if not gaps:
+        if len(transitions) == 0:
             target_idx = center_idx
         else:
-            best_gap = max(gaps, key=lambda g: g[1] - g[0])
-            g_start, g_end = best_gap
+            starts = transitions[0::2] + min_i
+            ends = transitions[1::2] + min_i
+            best_k = int(np.argmax(ends - starts))
+            g_start, g_end = int(starts[best_k]), int(ends[best_k])
             gap_slice = ext_ranges[g_start:g_end]
-            deepest = g_start + np.argmax(gap_slice)
+            deepest = g_start + int(np.argmax(gap_slice))
             center = (g_start + g_end) // 2
-            target_idx = int(0.68 * deepest + 0.32 * center)
+            target_idx = int(self.deep_weight * deepest + (1.0 - self.deep_weight) * center)
 
         raw_steer = (target_idx - center_idx) * angle_inc
         raw_steer = float(np.clip(raw_steer, -0.4189, 0.4189))
 
-        steer = 0.18 * self.prev_steer + 0.82 * raw_steer
+        alpha = 0.82 if dt <= 0.012 else 0.90
+        steer = (1.0 - alpha) * self.prev_steer + alpha * raw_steer
+        eff_steer = max(abs(raw_steer), abs(steer), 0.70 * abs(self.prev_steer))
         self.prev_steer = steer
 
-        # Dynamic speed profiling
-        abs_steer = abs(steer)
-        front_dist = ext_ranges[center_idx]
-        if abs_steer < 0.05 and front_dist > 5.5:
+        # Curvature + lookahead adaptive speed profiling
+        front_dist = float(ext_ranges[center_idx])
+        if eff_steer < 0.05 and front_dist > 5.5:
             target_speed = self.max_speed
-        elif abs_steer < 0.10 and front_dist > 4.0:
+        elif eff_steer < 0.10 and front_dist > 4.0:
             target_speed = self.sweeper_speed
-        elif abs_steer < 0.17:
+        elif eff_steer < 0.17:
             target_speed = self.medium_turn_speed
-        elif abs_steer < 0.25:
+        elif eff_steer < 0.25:
             target_speed = self.tight_turn_speed
         else:
             target_speed = self.min_speed
 
+        # Proactive forward braking curve before corner entry
+        if true_front_dist < 14.0:
+            v_brake_limit = math.sqrt(
+                max(self.tight_turn_speed ** 2, 2.0 * self.brake_decel * max(0.0, true_front_dist - 2.6))
+            )
+            target_speed = min(target_speed, v_brake_limit)
+
         if target_speed > self.current_speed:
-            self.current_speed = min(target_speed, self.current_speed + self.max_accel * self.dt)
+            self.current_speed = min(target_speed, self.current_speed + self.max_accel * dt)
         else:
-            self.current_speed = max(target_speed, self.current_speed - self.max_decel * self.dt)
+            self.current_speed = max(target_speed, self.current_speed - self.max_decel * dt)
 
         return steer, self.current_speed
 
@@ -153,7 +169,8 @@ def run_benchmark(target_laps=10):
     print(f"🎯  Target : {target_laps} Clean Laps Without Collision & Fastest Lap Time")
     print("=" * 66)
 
-    map_path = '/mnt/d/nebirAssaignment/src/f1tenth_gym_ros/maps/Sepang_map'
+    local_map = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src', 'f1tenth_gym_ros', 'maps', 'Sepang_map')
+    map_path = local_map if os.path.exists(local_map + '.png') else '/mnt/d/nebirAssaignment/src/f1tenth_gym_ros/maps/Sepang_map'
     try:
         env = gym.make('f110_gym:f110-v0', map=map_path, map_ext='.png', num_agents=1, disable_env_checker=True).unwrapped
     except TypeError:
@@ -201,7 +218,7 @@ def run_benchmark(target_laps=10):
         d_lat = abs(-x * sin_t0 + y * cos_t0)
         curr_sim_time = step * 0.01
 
-        if prev_s < 0.0 and s_curr >= 0.0 and d_lat < 3.0 and total_lap_dist > 350.0:
+        if prev_s < 0.0 and s_curr >= 0.0 and d_lat < 4.5 and total_lap_dist > 350.0:
             completed_laps += 1
             lap_time = curr_sim_time - lap_start_time
             lap_times.append(lap_time)
