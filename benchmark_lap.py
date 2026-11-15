@@ -27,29 +27,32 @@ import f110_gym
 class FollowTheGapController:
     """
     Optimized Follow-the-Gap reactive controller tuned for Sepang.
-    Features proactive forward-cone lookahead braking and chicane-safe
-    effective steering profiling for sub-66s collision-free laps.
+    Features power-weighted deepest-corridor targeting, proactive forward-cone
+    lookahead braking, and chicane-safe steering profiling for collision-free laps.
     """
     def __init__(self):
-        self.bubble_radius = 0.46          # Safety bubble radius (m)
-        self.max_lidar_dist = 8.8          # Max forward gap-search horizon (m)
+        self.bubble_radius = 0.48          # Safety bubble radius (m)
+        self.max_lidar_dist = 18.0         # Max forward gap-search horizon (m)
         self.fov_deg = 142.0               # Active field of view in degrees (+/- 71 deg)
         self.min_gap_dist = 1.10           # Free space threshold (m)
         self.disparity_threshold = 0.28    # Disparity jump threshold (m)
-        self.car_width_margin = 0.43       # Vehicle half-width expansion margin (m)
-        self.deep_weight = 0.68            # Blend weight for deepest point vs gap center
+        self.car_width_margin = 0.45       # Vehicle half-width expansion margin (m)
+        self.deep_weight = 0.87            # Blend weight for deepest corridor vs gap center
+        self.gap_power = 12.0              # Power weighting for smooth deepest-corridor focus
 
         self.current_speed = 0.0
         self.prev_steer = 0.0
-        self.max_speed = 11.8              # Top speed on long straights (m/s)
-        self.sweeper_speed = 7.8           # Speed on gentle sweeping turns (m/s)
-        self.medium_turn_speed = 5.5       # Medium radius curves (m/s)
-        self.tight_turn_speed = 3.65       # Chicanes / tight turns (m/s)
-        self.min_speed = 2.62              # Sharp hairpin apex speed (m/s)
-        self.brake_decel = 5.6             # Proactive lookahead braking profile (m/s^2)
+        self.max_speed = 18.0              # Top speed on long straights (m/s)
+        self.sweeper_speed = 11.8          # Speed on gentle sweeping turns (m/s)
+        self.medium_turn_speed = 8.4       # Medium radius curves (m/s)
+        self.tight_turn_speed = 5.8        # Chicanes / tight turns (m/s)
+        self.min_speed = 4.8               # Sharp hairpin apex speed (m/s)
+        self.brake_floor = 5.0             # Minimum lookahead braking target speed (m/s)
+        self.brake_decel = 6.20            # Proactive lookahead braking profile (m/s^2)
+        self.brake_margin = 2.55           # Forward braking safety distance margin (m)
 
-        self.max_accel = 9.0               # Acceleration limit (m/s^2)
-        self.max_decel = 9.5               # Braking limit (m/s^2)
+        self.max_accel = 13.5              # Acceleration limit (m/s^2)
+        self.max_decel = 13.0              # Braking limit (m/s^2)
         self.dt = 0.01
 
     def process_scan(self, raw_ranges, angle_min, angle_inc, dt=None):
@@ -69,9 +72,9 @@ class FollowTheGapController:
         kernel_size = 5
         smoothed = np.convolve(ranges, np.ones(kernel_size, dtype=np.float32) / kernel_size, mode='same')
 
-        # Unclipped forward distance in narrow (+/- 3.5 deg) cone for early straightaway braking
-        cone_half = int(np.radians(3.5) / angle_inc)
-        true_front_dist = float(np.min(smoothed[center_idx - cone_half : center_idx + cone_half + 1]))
+        # Unclipped forward distance in narrow (+/- 3.8 deg) cone for early straightaway braking
+        cone_half = int(np.radians(3.8) / angle_inc)
+        nose_dist = float(np.min(smoothed[center_idx - cone_half : center_idx + cone_half + 1]))
 
         proc_ranges = np.clip(smoothed, 0.0, self.max_lidar_dist)
 
@@ -122,37 +125,51 @@ class FollowTheGapController:
             best_k = int(np.argmax(ends - starts))
             g_start, g_end = int(starts[best_k]), int(ends[best_k])
             gap_slice = ext_ranges[g_start:g_end]
-            deepest = g_start + int(np.argmax(gap_slice))
+            idxs = np.arange(g_start, g_end, dtype=np.float64)
+            weights = np.where(gap_slice > self.min_gap_dist, gap_slice, 0.0) ** self.gap_power
+            weight_sum = float(np.sum(weights))
             center = (g_start + g_end) // 2
+            deepest = int(np.sum(idxs * weights) / weight_sum) if weight_sum > 1e-6 else center
             target_idx = int(self.deep_weight * deepest + (1.0 - self.deep_weight) * center)
 
         raw_steer = (target_idx - center_idx) * angle_inc
         raw_steer = float(np.clip(raw_steer, -0.4189, 0.4189))
 
-        alpha = 0.82 if dt <= 0.012 else 0.90
+        alpha = 0.90
         steer = (1.0 - alpha) * self.prev_steer + alpha * raw_steer
-        eff_steer = max(abs(raw_steer), abs(steer), 0.70 * abs(self.prev_steer))
+        eff_steer = max(abs(raw_steer), abs(steer), 0.50 * abs(self.prev_steer))
         self.prev_steer = steer
 
-        # Curvature + lookahead adaptive speed profiling
+        # Curvature + steering-aligned lookahead adaptive speed profiling
         front_dist = float(ext_ranges[center_idx])
-        if eff_steer < 0.05 and front_dist > 5.5:
+        if eff_steer < 0.055 and front_dist > 5.0:
             target_speed = self.max_speed
-        elif eff_steer < 0.10 and front_dist > 4.0:
+        elif eff_steer < 0.105 and front_dist > 3.8:
             target_speed = self.sweeper_speed
-        elif eff_steer < 0.17:
+        elif eff_steer < 0.175:
             target_speed = self.medium_turn_speed
-        elif eff_steer < 0.25:
+        elif eff_steer < 0.255:
             target_speed = self.tight_turn_speed
         else:
             target_speed = self.min_speed
 
+        t_lo = max(0, target_idx - cone_half)
+        t_hi = min(len(smoothed), target_idx + cone_half + 1)
+        target_dist = float(np.min(smoothed[t_lo:t_hi]))
+        look_dist = nose_dist if nose_dist < 2.2 else max(nose_dist, 0.40 * target_dist + 0.60 * nose_dist)
+
         # Proactive forward braking curve before corner entry
-        if true_front_dist < 14.0:
+        if look_dist < 26.0:
             v_brake_limit = math.sqrt(
-                max(self.tight_turn_speed ** 2, 2.0 * self.brake_decel * max(0.0, true_front_dist - 2.6))
+                max(self.brake_floor ** 2, 2.0 * self.brake_decel * max(0.0, look_dist - self.brake_margin))
             )
             target_speed = min(target_speed, v_brake_limit)
+
+        if nose_dist < 4.0:
+            v_nose_guard = math.sqrt(
+                max(self.min_speed ** 2, 2.0 * 7.5 * max(0.0, nose_dist - 1.4))
+            )
+            target_speed = min(target_speed, v_nose_guard)
 
         if target_speed > self.current_speed:
             self.current_speed = min(target_speed, self.current_speed + self.max_accel * dt)
