@@ -41,22 +41,37 @@ bridge:
     scan_fov: 4.7
     scan_beams: 1080
 
-    # map parameters
+    # map parameters (Sepang International Circuit with 5 geometric obstacles)
     map_path: '/mnt/d/nebirAssaignment/src/f1tenth_gym_ros/maps/Sepang_map'
     map_img_ext: '.png'
 
-    # opponent parameters
-    num_agent: 1
+    # total cars on track: 1 main car (at the very back) + 4 cars ahead spaced 5.0m apart
+    num_agent: 5
 
-    # ego starting pose on map
+    # Main car (ego_racecar) starting pose at the back of the grid (s = 0.0 m)
     sx: 0.0
     sy: 0.0
-    stheta: -3.057
+    stheta: -3.05692
 
-    # opp starting pose on map
-    sx1: 9.5
-    sy1: 8.5
-    stheta1: 3.14
+    # Car 1 ahead (5.0 m in front of Main car, s = 5.0 m)
+    sx1: -4.9821
+    sy1: -0.4229
+    stheta1: -3.05692
+
+    # Car 2 ahead (5.0 m in front of Car 1, s = 10.0 m)
+    sx2: -9.9642
+    sy2: -0.8457
+    stheta2: -3.05692
+
+    # Car 3 ahead (5.0 m in front of Car 2, s = 15.0 m)
+    sx3: -14.9463
+    sy3: -1.2686
+    stheta3: -3.05692
+
+    # Car 4 ahead (5.0 m in front of Car 3, s = 20.0 m)
+    sx4: -19.9283
+    sy4: -1.6914
+    stheta4: -3.05692
 
     # teleop
     kb_teleop: False

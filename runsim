@@ -69,6 +69,11 @@ else
     if [ -d "$SCRIPT_DIR/build/f1tenth_gym_ros/f1tenth_gym_ros" ]; then
         cp -f "$SCRIPT_DIR/src/f1tenth_gym_ros/f1tenth_gym_ros/"*.py "$SCRIPT_DIR/build/f1tenth_gym_ros/f1tenth_gym_ros/" 2>/dev/null || true
     fi
+    if [ -d "$SCRIPT_DIR/install/f1tenth_gym_ros/share/f1tenth_gym_ros" ]; then
+        cp -f "$SCRIPT_DIR/src/f1tenth_gym_ros/config/sim.yaml" "$SCRIPT_DIR/install/f1tenth_gym_ros/share/f1tenth_gym_ros/config/" 2>/dev/null || true
+        cp -f "$SCRIPT_DIR/src/f1tenth_gym_ros/launch/"* "$SCRIPT_DIR/install/f1tenth_gym_ros/share/f1tenth_gym_ros/launch/" 2>/dev/null || true
+        cp -f "$SCRIPT_DIR/src/f1tenth_gym_ros/maps/"* "$SCRIPT_DIR/install/f1tenth_gym_ros/share/f1tenth_gym_ros/maps/" 2>/dev/null || true
+    fi
 fi
 
 # 3. Source local workspace

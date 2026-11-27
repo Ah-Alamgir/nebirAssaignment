@@ -494,6 +494,36 @@ class ReactiveFollowGap(Node):
                 self.marker_pub.publish(m_del)
             self.deleted_legacy_markers = True
 
+            # Publish 3D colored geometric markers for the 5 track obstacles in RViz
+            obs_3d_specs = [
+                (10, '1. Triangle (ত্রিভুজ)', -33.67, -3.76, -3.058, [(0.32, 0.0), (-0.22, 0.16), (-0.22, -0.16)], (1.0, 0.15, 0.15)),
+                (11, '2. Square (বর্গাকার)', -27.09, 34.91, 0.370, [(-0.18, -0.18), (0.18, -0.18), (0.18, 0.18), (-0.18, 0.18)], (0.15, 0.65, 1.0)),
+                (12, '3. Rectangle (আয়তাকার)', 37.86, 9.46, -0.850, [(-0.36, -0.15), (0.36, -0.15), (0.36, 0.15), (-0.36, 0.15)], (0.15, 0.90, 0.35)),
+                (13, '4. Quadrilateral-Diamond (চতুর্ভুজ)', 17.32, -10.66, -3.014, [(0.32, 0.0), (0.0, 0.18), (-0.32, 0.0), (0.0, -0.18)], (0.95, 0.60, 0.10)),
+                (14, '5. Quadrilateral-Trapezoid (চতুর্ভুজ)', -14.92, -10.82, 0.164, [(-0.35, -0.16), (0.35, -0.16), (0.20, 0.16), (-0.20, 0.16)], (0.85, 0.25, 0.95)),
+            ]
+            from geometry_msgs.msg import Point
+            for mid, label, ox, oy, oth, verts, rgb in obs_3d_specs:
+                m_obs = Marker()
+                m_obs.header.frame_id = 'map'
+                m_obs.header.stamp = ts
+                m_obs.ns = 'lap_hud'
+                m_obs.id = mid
+                m_obs.type = Marker.LINE_STRIP
+                m_obs.action = Marker.ADD
+                m_obs.pose.orientation.w = 1.0
+                m_obs.scale.x = 0.08
+                m_obs.color.r, m_obs.color.g, m_obs.color.b = rgb
+                m_obs.color.a = 1.0
+                c_th, s_th = math.cos(oth), math.sin(oth)
+                for lx, ly in verts + [verts[0]]:
+                    p = Point()
+                    p.x = ox + lx * c_th - ly * s_th
+                    p.y = oy + lx * s_th + ly * c_th
+                    p.z = 0.12
+                    m_obs.points.append(p)
+                self.marker_pub.publish(m_obs)
+
         # ---------------- Top-Right Corner Lap & Collision Text (id=2) ----------------
         m_board = Marker()
         m_board.header.frame_id = 'map'
